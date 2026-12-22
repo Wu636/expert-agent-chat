@@ -38,6 +38,7 @@ import {
 import { firstBlank, loadLibrary, samplePrompt } from './samples.js';
 import {
   applyFrame,
+  currentBusinessProgress,
   createReply,
   createResumeMerger,
   mapHistoryRows,
@@ -535,17 +536,6 @@ function beginTurn(conv, msg) {
 
 const contentSize = (msg) => msg.log.reduce((sum, item) => sum + 1 + (item.text?.length || 0), 0);
 
-function describeFrame({ event, data }) {
-  const agent = data?.agentName || '专家';
-  if (event === 'TOOL_REQUEST') {
-    const name = data?.data?.name;
-    return name === '询问用户' ? `${agent} 正在准备表单…` : `${agent} 正在执行：${name || '工具调用'}`;
-  }
-  if (event === 'REASONING') return `${agent} 思考中…`;
-  if (event === 'ANSWER') return `正在接收 ${agent} 的回复…`;
-  return '';
-}
-
 function frameHandler(conv, msg, turn, apply, live) {
   return (frame) => {
     if (conv.turn !== turn) return 'stop';
@@ -557,7 +547,8 @@ function frameHandler(conv, msg, turn, apply, live) {
     if (substantive) {
       conv.phase = 'streaming';
       msg.status = 'streaming';
-      conv.statusText = describeFrame(frame) || conv.statusText;
+      conv.statusText = frame.event === 'TOOL_REQUEST' && frame.data?.data?.name === '询问用户'
+        ? '正在准备确认表单…' : currentBusinessProgress(msg);
       updateComposerState();
     }
     scheduleRender(conv, msg);

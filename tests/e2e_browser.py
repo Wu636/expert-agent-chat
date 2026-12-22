@@ -2,13 +2,16 @@
 
 用法：python3 tests/e2e_browser.py [场景名 ...]   不带参数运行全部场景。
 """
+import io
 import json
+import os
 import re
 import sys
 import time
 import traceback
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
@@ -196,7 +199,10 @@ def form_flow(app, tag):
     assert len(calls("timereset")) == 2, "每张表单应只暂停一次"
     assert all(c["body"]["reset"] is False for c in calls("timereset"))
 
-    expect(app.feed.locator(".tool-name", has_text="执行命令")).to_have_count(1)
+    tool_block = app.feed.locator(".tool-block").last
+    assert not tool_block.evaluate("node => node.open"), "工具过程默认应折叠"
+    tool_block.locator("summary").first.click()
+    expect(app.feed.locator(".tool-name", has_text="处理当前任务")).to_have_count(1)
     expect(app.feed.locator(".tool-name", has_text="询问用户")).to_have_count(0)
     assert "SECRET" not in page.content(), "工具参数泄露到页面"
     expect(app.feed.locator(".reply-refs")).to_contain_text("应急预案教材")
@@ -273,6 +279,9 @@ def midstream_disconnect(app, tag):
         .observe(document.getElementById('streamNoticeText'), { childList: true, characterData: true, subtree: true });
     }""")
     app.send("中途断线场景")
+    process = app.feed.locator(".tool-block").first
+    assert not process.evaluate("node => node.open"), "执行过程默认应折叠"
+    process.locator("summary").first.click()
     summary = app.feed.locator(".reason-block summary").first
     summary.click()
     app.page.evaluate("window.__reason = document.querySelector('.reason-block')")
@@ -280,8 +289,12 @@ def midstream_disconnect(app, tag):
     expect(app.notice).to_be_hidden()
     text = app.feed.inner_text()
     assert text.count("阶段一结论") == 1 and text.count("最终结果") == 1, text
-    names = app.page.eval_on_selector_all("#messageList .tool-name", "ns => ns.map(n => n.textContent)")
-    assert sorted(names) == sorted(["技能文件理解中", "执行命令", "写入文件", "执行命令", "执行命令"]), names
+    assert process.evaluate("node => node.open"), "续接不应关闭用户展开的过程"
+    expect(process.locator(':scope > summary')).to_have_text('查看处理记录')
+    expect(process.locator('.tool-name')).to_have_text([
+        '核对任务要求', '处理当前任务', '整理交付文件', '处理当前任务',
+    ])
+    expect(process.locator('.tool-item.is-running')).to_have_count(0)
     assert app.page.evaluate("window.__reason.isConnected && window.__reason.open"), "展开的思考区块被重建"
     expect(app.feed.locator(".reason-block").first).to_contain_text("用户要做一个互动网页")
     expect(app.feed.locator(".gap-note")).to_have_count(0)
@@ -314,14 +327,17 @@ def resume_exhausted(app, tag):
 def reload_restores(app, tag):
     app.open()
     app.send("慢任务场景")
-    expect(app.feed.locator(".tool-name", has_text="执行命令")).to_be_visible()
+    expect(app.feed.locator(".tool-block")).to_have_count(1)
+    assert not app.feed.locator(".tool-block").first.evaluate("node => node.open")
     app.page.reload()
     expect(app.page.locator("#viewWorkbench")).to_be_visible()
     expect(app.feed.locator(".msg-row.is-user")).to_contain_text("慢任务场景")
-    expect(app.feed.locator(".tool-name", has_text="执行命令")).to_be_visible()
+    expect(app.feed.locator(".tool-block")).to_have_count(1)
+    assert not app.feed.locator(".tool-block").first.evaluate("node => node.open")
     expect(app.page.locator("#btnSend")).to_be_disabled()
     mock_server.STATE["flags"]["release"] = True
     expect(app.feed).to_contain_text("慢任务完成。")
+    expect(app.page.locator("#btnStop")).to_be_hidden()
     count = len(calls("chat/resume"))
     app.page.reload()
     expect(app.page.locator("#viewWorkbench")).to_be_visible()
@@ -333,7 +349,8 @@ def manual_stop(app, tag):
     app.open()
     app.send("长任务场景")
     expect(app.page.locator("#btnStop")).to_have_text("停止生成")
-    expect(app.feed.locator(".tool-name", has_text="执行命令")).to_be_visible()
+    expect(app.feed.locator(".tool-block")).to_have_count(1)
+    assert not app.feed.locator(".tool-block").first.evaluate("node => node.open")
     app.page.locator("#btnStop").click()
     expect(app.feed.locator(".msg-note")).to_contain_text("已手动停止")
     expect(app.page.locator("#btnStop")).to_be_hidden()
@@ -349,7 +366,8 @@ def manual_stop(app, tag):
 def stop_failed(app, tag):
     app.open()
     app.send("停止失败场景")
-    expect(app.feed.locator(".tool-name", has_text="执行命令")).to_be_visible()
+    expect(app.feed.locator(".tool-block")).to_have_count(1)
+    assert not app.feed.locator(".tool-block").first.evaluate("node => node.open")
     app.page.locator("#btnStop").click()
     expect(app.feed.locator(".msg-note")).to_contain_text("后台可能仍在执行")
     expect(app.page.locator(".toast.is-error")).to_contain_text("后台可能仍在执行")
@@ -550,7 +568,8 @@ def switch_experts(app, tag):
     app.open()
     page = app.page
     app.send("长任务场景")
-    expect(app.feed.locator(".tool-name", has_text="执行命令")).to_be_visible()
+    expect(app.feed.locator(".tool-block")).to_have_count(1)
+    assert not app.feed.locator(".tool-block").first.evaluate("node => node.open")
     web = page.locator("#expertList .expert-item", has_text="HTML网页生成专家")
     case = page.locator("#expertList .expert-item", has_text="案例分析专家")
     web.click()
@@ -677,7 +696,122 @@ def materials_page(app, tag):
     app.shot(f"{tag}-materials")
 
 
+def training_docx():
+    def paragraph(text, style="Normal"):
+        return (f'<w:p><w:pPr><w:pStyle w:val="{style}"/></w:pPr>'
+                f'<w:r><w:t>{text}</w:t></w:r></w:p>')
+
+    def row(*values):
+        return '<w:tr>' + ''.join(f'<w:tc>{paragraph(v)}</w:tc>' for v in values) + '</w:tr>'
+
+    xml = ('<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+           + paragraph('预制菜包装设计', 'Title') + paragraph('多角色需求访谈 · 能力训练需求文档', 'Subtitle')
+           + paragraph('一、训练目标', 'Heading1') + paragraph('将消费者的口头需求转化为可验证的包装要求。', 'Bullet')
+           + paragraph('辨别密封、保护与配送条件分别解决什么问题。', 'Bullet')
+           + paragraph('二、评价标准', 'Heading1') + '<w:tbl>' + row('评分项', '评价依据', '分值')
+           + row('提问与追问', '能把顾虑追问到具体场景。', '30') + row('角色立场区分', '区分消费者与工艺顾问的立场。', '20')
+           + row('需求转化', '能提出可验证的设计要求。', '30') + row('来源与边界', '注明来源与验证条件。', '20')
+           + '</w:tbl></w:body></w:document>')
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, 'w', zipfile.ZIP_DEFLATED) as doc:
+        doc.writestr('word/document.xml', xml)
+    return data.getvalue()
+
+
+def process_preview(app, tag):
+    app.open()
+    app.send('过程折叠')
+    process = app.feed.locator('.tool-block')
+    summary = process.locator(':scope > summary')
+    steps = ['查找课程资料', '匹配训练模板', '核对训练方案']
+    expect(summary).to_have_text('正在核对训练方案')
+    expect(app.notice).to_have_text('正在核对训练方案')
+    expect(process.locator('.tool-name').first).to_be_hidden()
+    expect(app.feed.locator('.md-body')).to_be_visible()
+    app.shot(f'{tag}-collapsed')
+    summary.press('Enter')
+    expect(process.locator('.tool-name')).to_have_text(steps)
+    expect(process.locator('.tool-item.is-running')).to_contain_text('核对训练方案')
+    assert '执行命令' not in process.text_content() and 'SECRET' not in app.page.content()
+    app.shot(f'{tag}-progress')
+    mock_server.STATE['flags']['release'] = True
+    expect(app.feed.locator('.document-card')).to_be_visible()
+    expect(summary).to_have_text('查看处理记录')
+    expect(process.locator('.tool-name')).to_have_text(steps + ['生成训练需求文档'])
+    expect(process.locator('.tool-item.is-running')).to_have_count(0)
+    expect(process.locator('.tool-name').last).to_be_visible()
+    assert 'SECRET' not in app.page.content() and no_overflow(app)
+    app.shot(f'{tag}-open')
+    summary.click()
+    expect(app.feed.locator('.document-card')).to_be_visible()
+    expect(app.feed.locator('.md-table')).to_be_visible()
+    if app.page.locator('#btnOpenSidebar').is_visible():
+        app.page.locator('#btnOpenSidebar').click()
+    app.page.locator('#btnLoadHistory').click()
+    expect(app.feed.locator('.system-divider')).to_contain_text('已同步')
+    expect(summary).to_have_text('查看处理记录')
+    expect(process.locator('.tool-name').first).to_be_hidden()
+    expect(app.feed.locator('.document-card')).to_be_visible()
+    summary.click()
+    expect(process.locator('.tool-name')).to_have_text(steps + ['生成训练需求文档'])
+    assert 'SECRET' not in app.page.content() and no_overflow(app)
+
+
+def training_preview(app, tag):
+    page = app.page
+    requests = []
+
+    def serve_word(route):
+        requests.append(route.request.url)
+        route.fulfill(body=training_docx() if len(requests) == 1 else b'invalid',
+                      headers={'Access-Control-Allow-Origin': app.base})
+
+    page.route('https://files.example.com/**', serve_word)
+    app.open()
+    app.send('帮我整理四关设计和评分标准')
+    card = app.feed.locator('.document-card')
+    table = app.feed.locator('.md-table')
+    expect(table.locator('tbody tr')).to_have_count(4)
+    expect(table.locator('thead th')).to_have_text(['关', '学生要做的动作', '过关证据'])
+    expect(app.feed.locator('.md-body h3')).to_have_text(['四关设计', '请确认'])
+    expect(app.feed.locator('.md-body ol li')).to_have_count(2)
+    expect(card.locator('a')).to_have_attribute('href', mock_server.WORD_URL)
+    assert not requests
+    assert app.feed.evaluate('(el) => el.scrollWidth <= el.clientWidth')
+    if page.viewport_size == MOBILE:
+        assert app.feed.locator('.table-scroll').evaluate('(el) => el.scrollWidth > el.clientWidth')
+        expect(app.feed.locator('.table-hint')).to_be_visible()
+    else:
+        expect(app.feed.locator('.table-hint')).to_be_hidden()
+    card.scroll_into_view_if_needed()
+    app.shot(f'{tag}-reply')
+    card.locator('button').click()
+    dialog = page.locator('dialog.document-preview')
+    expect(dialog.locator('h1')).to_have_text('预制菜包装设计')
+    expect(dialog.locator('.docx-bullet')).to_have_count(2)
+    expect(dialog.locator('tbody tr')).to_have_count(4)
+    assert requests == [mock_server.WORD_URL]
+    app.shot(f'{tag}-docx')
+    page.keyboard.press('Escape')
+    expect(dialog).to_have_count(0)
+    page.reload()
+    expect(page.locator('#viewWorkbench')).to_be_visible()
+    if page.locator('#btnOpenSidebar').is_visible():
+        page.locator('#btnOpenSidebar').click()
+    page.locator('#btnLoadHistory').click()
+    expect(table.locator('tbody tr')).to_have_count(4)
+    card.locator('button').click()
+    expect(dialog.locator('.document-status')).to_contain_text('请下载原件查看')
+    expect(dialog.locator('a')).to_have_attribute('href', mock_server.WORD_URL)
+    dialog.get_by_role('button', name='关闭预览').click()
+    expect(dialog).to_have_count(0)
+
+
 SCENARIOS = {
+    'process_desktop': (process_preview, {}),
+    'process_mobile': (process_preview, {'viewport': MOBILE}),
+    "training_desktop": (training_preview, {}),
+    "training_mobile": (training_preview, {"viewport": MOBILE}),
     "form_desktop": (form_flow, {}),
     "form_mobile": (form_flow, {"viewport": MOBILE}),
     "confirm_fail": (confirm_fail, {}),
@@ -715,7 +849,7 @@ def main(names):
     server = mock_server.serve(0)
     failed = []
     with sync_playwright() as pw:
-        browser = pw.chromium.launch()
+        browser = pw.chromium.launch(channel=os.getenv('PLAYWRIGHT_CHANNEL'))
         for name in names or SCENARIOS:
             func, options = SCENARIOS[name]
             for key in ("log", "turns", "flags", "abandoned"):

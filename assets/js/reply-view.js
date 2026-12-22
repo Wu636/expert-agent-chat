@@ -13,9 +13,8 @@ import {
   suggestionChoices,
 } from './forms.js';
 import { renderMarkdownSafe } from './markdown.js';
-import { buildBlocks, replyText } from './turn.js';
+import { buildBlocks, businessProgressForTool, currentBusinessProgress, replyText } from './turn.js';
 
-const VISIBLE_TOOLS = 4;
 let uid = 0;
 
 export function makeEl(tag, className, text) {
@@ -73,37 +72,36 @@ function reasonView() {
   };
 }
 
-const TOOL_STATE_LABEL = { running: '进行中', done: '完成', stopped: '已停止', unknown: '状态未知' };
+// TOOL_REQUEST 不是成功回执。仅显示业务阶段，不暴露命令、路径或参数。
+const TOOL_STATE_LABEL = { running: '进行中', stopped: '已中止', unknown: '未确认' };
 
 function toolItem(item) {
   const li = makeEl('li', `tool-item is-${item.state}`);
   const mark = makeEl('span', 'tool-mark');
   mark.setAttribute('aria-hidden', 'true');
-  li.append(mark, makeEl('span', 'tool-name', item.name), makeEl('span', 'tool-state', TOOL_STATE_LABEL[item.state]));
+  li.append(mark, makeEl('span', 'tool-name', item.label.replace(/^正在/, '')));
+  if (TOOL_STATE_LABEL[item.state]) li.append(makeEl('span', 'tool-state', TOOL_STATE_LABEL[item.state]));
   return li;
 }
 
 function toolsView() {
-  const node = makeEl('div', 'tool-block');
-  const earlier = makeEl('details', 'tool-earlier');
-  const earlierSummary = makeEl('summary');
-  const earlierList = makeEl('ul', 'tool-list');
-  const list = makeEl('ul', 'tool-list');
-  list.setAttribute('aria-label', '工具调用进度');
-  earlier.append(earlierSummary, earlierList);
-  node.append(earlier, list);
+  const node = makeEl('ul', 'tool-list');
+  node.setAttribute('aria-label', '业务进度记录');
   let signature = '';
   return {
     node,
     update(block) {
-      const next = block.items.map((i) => `${i.id}:${i.name}:${i.state}`).join('|');
+      const groups = [];
+      for (const { name, label, state } of block.items) {
+        const last = groups.at(-1);
+        const progress = label || businessProgressForTool(name);
+        if (last?.label === progress) last.state = state;
+        else groups.push({ label: progress, state });
+      }
+      const next = JSON.stringify(groups);
       if (next === signature) return;
       signature = next;
-      const split = block.items.length > VISIBLE_TOOLS + 1 ? block.items.length - VISIBLE_TOOLS : 0;
-      earlier.hidden = split === 0;
-      earlierSummary.textContent = `更早的步骤（${split}）`;
-      earlierList.replaceChildren(...block.items.slice(0, split).map(toolItem));
-      list.replaceChildren(...block.items.slice(split).map(toolItem));
+      node.replaceChildren(...groups.map(toolItem));
     },
   };
 }
@@ -470,6 +468,11 @@ export function createReplyView(msg, actions) {
   meta.append(sender, makeEl('span', 'msg-time', msg.timeLabel || clockLabel(msg.ts)), badge, copy);
 
   const body = makeEl('div', 'reply-blocks');
+  // 每条回复只有一个过程入口，不随流式分块、表单确认或断线回放重建。
+  const process = makeEl('details', 'tool-block');
+  const summary = makeEl('summary');
+  const detail = makeEl('div', 'tool-detail');
+  process.append(summary, detail);
   const dots = makeEl('div', 'thinking-dots');
   dots.setAttribute('aria-label', '正在思考');
   dots.append(makeEl('span'), makeEl('span'), makeEl('span'));
@@ -480,7 +483,7 @@ export function createReplyView(msg, actions) {
   refs.append(refsSummary, refsList);
   refs.open = true;
   const note = makeEl('div', 'msg-note');
-  wrap.append(meta, body, dots, artifacts, refs, note);
+  wrap.append(meta, process, body, dots, artifacts, refs, note);
   row.append(avatar, wrap);
 
   const views = new Map();
@@ -498,8 +501,13 @@ export function createReplyView(msg, actions) {
         views.delete(key);
       }
     }
-    let cursor = body.firstChild;
-    blocks.forEach((block, index) => {
+    const receiving = msg.status === 'streaming' || msg.status === 'recovering';
+    const last = msg.log.at(-1);
+    const cursors = new Map([[body, body.firstChild], [detail, detail.firstChild]]);
+    let previousSpeaker = msg.agentName;
+    blocks.forEach((block) => {
+      const internal = block.kind === 'reason' || block.kind === 'tools';
+      const parent = internal ? detail : body;
       let view = views.get(block.key);
       if (!view) {
         const inner = BLOCK_VIEWS[block.kind](actions);
@@ -509,14 +517,30 @@ export function createReplyView(msg, actions) {
         view = { node: holder, label, inner };
         views.set(block.key, view);
       }
-      view.label.hidden = !block.showAgent;
-      setText(view.label, block.showAgent ? block.agent : '');
-      const receiving = msg.status === 'streaming' || msg.status === 'recovering';
-      const live = receiving && index === blocks.length - 1;
+      const showAgent = internal ? block.showAgent : block.agent && block.agent !== previousSpeaker;
+      if (!internal && block.agent) previousSpeaker = block.agent;
+      view.label.hidden = !showAgent;
+      setText(view.label, showAgent ? block.agent : '');
+      const live = receiving && last?.t === 'reason' && block === blocks.findLast(b => b.kind === 'reason');
       view.inner.update(block, { now, live, receiving });
-      if (view.node === cursor) cursor = cursor.nextSibling;
-      else body.insertBefore(view.node, cursor);
+      const cursor = cursors.get(parent);
+      if (view.node === cursor) cursors.set(parent, cursor.nextSibling);
+      else parent.insertBefore(view.node, cursor);
     });
+    process.hidden = !detail.childElementCount;
+    const active = msg.status === 'streaming' && Boolean(last);
+    process.classList.toggle('is-live', active);
+    const title = active
+      ? currentBusinessProgress(msg)
+      : ({
+        awaiting: '等待你的确认',
+        stopped: '任务已停止',
+        disconnected: '连接中断，待恢复',
+        error: '处理失败，请查看提示',
+        recovering: '正在恢复连接',
+        done: '查看处理记录',
+      }[msg.status] || '查看处理记录');
+    setText(summary, title);
     return blocks.length;
   }
 

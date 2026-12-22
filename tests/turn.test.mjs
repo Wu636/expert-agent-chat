@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyFrame,
+  businessProgressForTool,
   buildBlocks,
   createReply,
   createResumeMerger,
@@ -56,6 +57,39 @@ test('工具行只保留名称与状态，不保存参数；隐藏「询问用�
   feed(msg, [reason('ok'), tool('3', '询问用户')]);
   assert.deepEqual(items(msg).map((i) => i.state), ['done', 'done']);
   assert.doesNotMatch(JSON.stringify(msg.log), /secret|command/);
+});
+
+test('工具名称只映射为业务进度，不把命令参数或技术路径带到界面模型', () => {
+  assert.equal(businessProgressForTool('技能文件理解中'), '正在核对任务要求');
+  assert.equal(businessProgressForTool('读取文件'), '正在阅读相关材料');
+  assert.equal(businessProgressForTool('写入文件'), '正在整理交付文件');
+  assert.equal(businessProgressForTool('publish_task'), '正在发布训练任务');
+  assert.equal(businessProgressForTool('执行命令'), '正在处理当前任务');
+  assert.equal(businessProgressForTool('查询发布状态'), '正在处理当前任务');
+  assert.equal(businessProgressForTool('cat /app/secret'), '正在处理当前任务');
+  assert.doesNotMatch(JSON.stringify(run([tool('x', '执行命令')])), /app\/secret/);
+});
+
+test('统一的执行命令按已知脚本名映射业务阶段，未知脚本不猜测', () => {
+  const script = (command) => frame('TOOL_REQUEST', {
+    data: { id: 'script-1', name: '执行命令', input: { command } },
+  });
+  const injected = run([script('python3 scripts/inject_basic.py course task')]);
+  assert.equal(injected.log[0].progress, '正在写入训练阶段');
+  assert.doesNotMatch(JSON.stringify(injected.log), /inject_basic|course task|python3/);
+  const unknown = run([script('python3 scripts/unknown.py --config config.md')]);
+  assert.equal(unknown.log[0].progress, '正在处理当前任务');
+});
+
+test('脚本引用、状态查询和预演不显示为发布，明确执行时只表示进行中', () => {
+  for (const command of ['cat scripts/publish_basic.py', 'python3 unknown.py --file publish_pro.py',
+    'python3 scripts/publish_pro.py course task --dry-run', 'python3 scripts/publish_basic.py status',
+    'echo python3 scripts/publish_pro.py course task']) {
+    assert.equal(businessProgressForTool('执行命令', command), '正在处理当前任务', command);
+  }
+  assert.equal(businessProgressForTool('执行命令', 'python3 scripts/publish_basic.py course task'), '正在发布训练任务');
+  assert.equal(businessProgressForTool('执行命令', 'python3 scripts/planner.py init design.json'), '正在规划训练流程');
+  assert.equal(businessProgressForTool('执行命令', 'python3 scripts/planner.py check design.json plan.json'), '正在核对训练方案');
 });
 
 test('仅最新一批工具显示进行中；停止与断线时如实标注', () => {
