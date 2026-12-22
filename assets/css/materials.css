@@ -1,0 +1,21 @@
+.materials {max-width:860px;width:92%;margin:0 auto;padding:26px 0 64px;overflow-wrap:anywhere}
+.materials nav,.materials .action,.lookup {display:flex;align-items:center;justify-content:space-between;gap:14px}
+.materials nav,.action,.materials p,.materials #summary {font-size:14px;color:var(--ink-muted)}
+.materials a,.materials .kicker {color:var(--accent);font-weight:600;text-decoration:none}
+.materials header {margin:38px 0 22px}
+.materials h1 {font-size:clamp(26px,4.6vw,36px);letter-spacing:-.03em}
+.materials h3 {margin:20px 0 8px}
+.materials section {background:white;padding:clamp(16px,4vw,30px);border:1px solid var(--border-subtle);border-radius:16px;box-shadow:var(--shadow-sm)}
+.materials label {display:block;font-weight:600;margin-bottom:8px}
+.materials input,.materials textarea {width:100%;min-width:0;border:1px solid var(--border-strong);border-radius:10px;font:inherit;padding:11px 14px;resize:vertical}
+.materials :focus-visible {outline:3px solid var(--accent-ring)}
+.materials #summary:not(:empty) {background:var(--bg-teal-soft);color:var(--connected);padding:10px 14px;border-radius:9px;margin-top:12px}
+#question {margin-top:22px}
+.materials .action {margin-top:12px;font-size:13px}
+.materials #status {margin:18px 0}
+.materials #status.error {color:var(--danger)}
+.materials #answer {white-space:pre-wrap;line-height:1.85}
+.materials #refs a {display:block;border-top:1px solid var(--border-subtle);padding:10px 0}
+.materials .btn {min-height:44px;white-space:nowrap}
+html:has(.materials),body:has(.materials) {height:auto;overflow:auto}
+@media(max-width:570px){.materials .action{align-items:stretch;flex-direction:column}.materials header{margin:25px 0 15px}.lookup{gap:8px}.materials .btn{padding:8px 12px}}

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>课程素材检索 · 专家工作台</title>
+<link rel="stylesheet" href="./assets/css/styles.css">
+<link rel="stylesheet" href="./assets/css/materials.css">
+</head><body>
+<main class="materials">
+<nav><a href="./index.html">← 专家工作台</a><span id="identity">正在核对登录身份</span></nav>
+<header><div class="kicker">固定专家 · 教师端</div>
+<h1>课程素材检索</h1>
+<p id="route">查询课程时保持当前助教与专家不变。</p></header>
+<section><form id="lookup"><label for="course">目标课程 ID</label>
+<div class="lookup"><input id="course" placeholder="输入 courseId" autocomplete="off" required maxlength="64"><button class="btn btn-secondary">核对课程</button></div></form>
+<div id="summary" role="status"></div>
+<form id="question"><label for="ask">素材需求</label>
+<textarea id="ask" required maxlength="2500" rows="4" placeholder="例如，查找适合做情境判断训练的教材原文，列出文件和出处。"></textarea>
+<div class="action"><span>提问会保存在固定助教的会话历史中。</span><button class="btn btn-primary" id="send" disabled>检索本课原文</button></div></form></section>
+<p id="status" aria-live="polite">核对课程只读取信息，不发送消息。</p>
+<section id="review" hidden><h2>待审核素材</h2><div id="answer"></div>
+<h3>本轮课程引用</h3><div id="refs"></div></section>
+</main><script type="module" src="./assets/js/materials.js"></script></body></html>

@@ -1,0 +1,13 @@
+# 凭证与发布绑定信息
+.env
+.env.*
+storage_state*.json
+.company-app-publish/
+
+# 缓存与打包件
+__pycache__/
+*.pyc
+node_modules/
+*.zip
+
+.DS_Store

@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>专家智能体工作台 · AGI比特君</title>
+  <link rel="stylesheet" href="./assets/css/styles.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Loading Screen -->
+    <section id="viewLoading" class="state-screen" aria-live="polite">
+      <div class="state-card">
+        <div class="spinner" aria-hidden="true"></div>
+        <h1 class="state-title">正在连接 Polymas 登录态</h1>
+        <p class="state-desc">正在核验当前浏览器会话并读取助教与挂载专家列表…</p>
+      </div>
+    </section>
+
+    <!-- Auth Required / Error Screen -->
+    <section id="viewAuth" class="state-screen is-hidden" aria-live="assertive">
+      <div class="state-card state-card-auth">
+        <div id="authBadge" class="state-badge is-warn">需要 Polymas 登录态</div>
+        <h1 id="authTitle" class="state-title">尚未检测到有效登录会话</h1>
+        <p id="authMessage" class="state-desc">
+          本工作台通过同域安全 Cookie 复用你在智慧树 / Polymas 的登录身份。请先在当前浏览器登录以下任意平台页面，再点击重新检测。
+        </p>
+        <div class="auth-links">
+          <a class="auth-link-card" href="https://pds.polymas.com" target="_blank" rel="noopener noreferrer">
+            <strong>前往 PDS 平台登录</strong>
+            <span>pds.polymas.com</span>
+          </a>
+          <a class="auth-link-card" href="https://hike-teaching-center.polymas.com" target="_blank" rel="noopener noreferrer">
+            <strong>前往教学中心登录</strong>
+            <span>hike-teaching-center.polymas.com</span>
+          </a>
+        </div>
+        <div class="state-actions">
+          <button id="btnRetryAuth" class="btn btn-primary" type="button">重新检测登录态</button>
+          <button id="btnAuthSwitchAssistant" class="btn btn-secondary" type="button">切换助教 NID</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main Workbench -->
+    <section id="viewWorkbench" class="workbench is-hidden">
+      <div id="drawerBackdrop" class="drawer-backdrop is-hidden" aria-hidden="true"></div>
+
+      <aside id="expertSidebar" class="sidebar" aria-label="助教与挂载专家选择">
+        <div class="sidebar-header">
+          <div class="brand-lockup">
+            <span class="brand-dot" aria-hidden="true"></span>
+            <span class="brand-title">专家智能体工作台</span>
+          </div>
+          <button id="btnCloseSidebar" class="icon-btn mobile-only" type="button" aria-label="关闭侧边栏">✕</button>
+        </div>
+
+        <div class="sidebar-user-card">
+          <div class="user-card-row">
+            <div class="user-card-meta">
+              <div class="user-name-line">
+                <span class="status-dot is-connected" aria-hidden="true"></span>
+                <strong id="userNameLabel" class="user-name"></strong>
+              </div>
+              <span id="userSchoolLabel" class="user-school"></span>
+            </div>
+            <div class="terminal-switch" role="group" aria-label="调用端身份">
+              <button id="btnRoleTeacher" class="term-btn is-active" type="button">教师</button>
+              <button id="btnRoleStudent" class="term-btn" type="button">学生</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="assistant-summary-card">
+          <div id="assistantAvatarBox" class="avatar-frame avatar-md"></div>
+          <div class="assistant-summary-meta">
+            <div class="assistant-name-row">
+              <strong id="assistantNameLabel" class="assistant-name"></strong>
+              <span id="assistantCategoryBadge" class="badge-chip"></span>
+            </div>
+            <span id="assistantCountLabel" class="assistant-count"></span>
+          </div>
+        </div>
+
+        <div class="expert-picker-head">
+          <input
+            id="expertSearchInput"
+            class="search-input"
+            type="search"
+            placeholder="搜索已挂载专家名称或能力…"
+            aria-label="搜索专家"
+          >
+        </div>
+
+        <div id="expertPickerScroll" class="expert-picker-scroll">
+          <!-- Auto-routing main assistant card -->
+          <button id="btnSelectAutoRouter" class="expert-item expert-item-auto is-selected" type="button">
+            <div id="autoRouterAvatarBox" class="avatar-frame avatar-sm"></div>
+            <div class="expert-item-body">
+              <div class="expert-item-top">
+                <strong id="autoRouterTitle" class="expert-item-name">主助教（自动路由）</strong>
+                <span class="badge-chip badge-cobalt">默认</span>
+              </div>
+              <p class="expert-item-desc">不指定子专家，由主助教根据提问自动调度最合适的专家。</p>
+            </div>
+          </button>
+
+          <div class="expert-section-label">
+            <span>已启用挂载专家</span>
+            <span id="expertMatchCount" class="expert-match-count"></span>
+          </div>
+          <div id="expertList" class="expert-list"></div>
+        </div>
+
+        <div class="sidebar-footer">
+          <a class="btn btn-secondary" style="width:100%;margin-bottom:10px;text-decoration:none" href="./materials.html">课程素材检索 ↗</a>
+          <div class="sidebar-btn-grid">
+            <button id="btnLoadHistory" class="btn btn-secondary btn-sm" type="button">拉取历史</button>
+            <button id="btnNewSession" class="btn btn-secondary btn-sm" type="button">新建会话</button>
+            <button id="btnExportMd" class="btn btn-ghost btn-sm" type="button">导出 MD</button>
+            <button id="btnExportJson" class="btn btn-ghost btn-sm" type="button">导出 JSON</button>
+          </div>
+          <div class="sidebar-footer-meta">
+            <button id="btnOpenSwitchAssistant" class="text-link-btn" type="button">切换助教 NID</button>
+            <span id="sidebarAssistantNid" class="nid-tag"></span>
+          </div>
+        </div>
+      </aside>
+
+      <div class="chat-stage">
+        <header class="chat-topbar">
+          <div class="topbar-left">
+            <button id="btnOpenSidebar" class="btn btn-secondary btn-sm mobile-only" type="button">选择专家</button>
+            <div id="topbarAvatarBox" class="avatar-frame avatar-sm"></div>
+            <div class="topbar-title-wrap">
+              <div class="topbar-sub-row">
+                <span id="topbarModePill" class="mode-pill">主助教自动路由</span>
+                <span id="topbarVersionTag" class="version-tag is-hidden"></span>
+              </div>
+              <h1 id="topbarTargetName" class="topbar-target-name"></h1>
+            </div>
+          </div>
+
+          <div class="topbar-right">
+            <span id="topbarTerminalChip" class="terminal-chip">教师端</span>
+            <span id="topbarUserChip" class="user-chip"></span>
+          </div>
+        </header>
+
+        <main id="messageFeed" class="message-feed" role="log" aria-live="polite" aria-label="专家对话记录">
+          <!-- Empty / Welcome Card -->
+          <div id="emptyStateCard" class="empty-state-card">
+            <div class="empty-hero">
+              <div id="emptyAvatarBox" class="avatar-frame avatar-lg"></div>
+              <div class="empty-hero-copy">
+                <span id="emptyModeBadge" class="badge-chip badge-cobalt">已就绪</span>
+                <h2 id="emptyTargetName" class="empty-target-name"></h2>
+                <p id="emptyTargetDesc" class="empty-target-desc"></p>
+              </div>
+            </div>
+            <div class="starter-section">
+              <div id="starterLabel" class="starter-label"></div>
+              <div id="starterPromptGrid" class="starter-grid"></div>
+            </div>
+            <div id="sampleSection" class="starter-section is-hidden">
+              <div class="starter-label">已经做好的网页，可以挑一个让专家参考</div>
+              <div id="sampleGrid" class="sample-grid"></div>
+            </div>
+          </div>
+
+          <div id="messageList" class="message-list"></div>
+        </main>
+
+        <button id="btnScrollBottom" class="scroll-bottom-btn is-hidden" type="button">回到底部 ↓</button>
+
+        <footer class="composer-bar">
+          <div id="streamNoticeBar" class="stream-notice is-hidden" role="status">
+            <span id="streamNoticeText">正在调度专家回复…</span>
+          </div>
+          <div class="composer-box">
+            <textarea
+              id="composerInput"
+              class="composer-input"
+              rows="1"
+              maxlength="4000"
+              placeholder="输入你想咨询的问题，Enter 发送，Shift + Enter 换行"
+              aria-label="提问输入框"
+            ></textarea>
+            <div class="composer-actions">
+              <span id="composerCounter" class="composer-counter">0 / 4000</span>
+              <select id="modelSelect" class="model-select is-hidden" aria-label="选择模型"></select>
+              <div class="composer-btns">
+                <button id="btnStop" class="btn btn-danger-ghost btn-sm is-hidden" type="button">停止生成</button>
+                <button id="btnSend" class="btn btn-primary" type="button" disabled>发送</button>
+              </div>
+            </div>
+          </div>
+        </footer>
+      </div>
+    </section>
+
+    <!-- Switch Assistant NID Modal -->
+    <div id="modalSwitchAssistant" class="modal-mask is-hidden" role="dialog" aria-modal="true" aria-labelledby="modalSwitchTitle">
+      <div class="modal-card">
+        <div class="modal-header">
+          <div>
+            <h2 id="modalSwitchTitle" class="modal-title">切换助教 / 主智能体</h2>
+            <p class="modal-sub">输入你在 Polymas 有权限访问的助教 NID，将自动读取该助教及其全部已启用专家</p>
+          </div>
+          <button class="icon-btn" data-close-modal="modalSwitchAssistant" type="button" aria-label="关闭">✕</button>
+        </div>
+        <form id="switchAssistantForm" class="modal-body">
+          <label class="field-group">
+            <span class="field-label">助教 NID（toNid）</span>
+            <input id="inputAssistantNid" class="field-input" type="text" placeholder="例如：8nowUt7f6U" autocomplete="off">
+          </label>
+          <p id="switchAssistantError" class="field-error is-hidden"></p>
+          <div class="modal-footer modal-footer-between">
+            <button id="btnRestoreDefaultAssistant" class="btn btn-ghost" type="button">恢复默认 AGI比特君</button>
+            <div class="modal-footer-right">
+              <button class="btn btn-secondary" data-close-modal="modalSwitchAssistant" type="button">取消</button>
+              <button class="btn btn-primary" type="submit">加载助教</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div id="toastStack" class="toast-stack" aria-live="polite"></div>
+  </div>
+
+  <script type="module" src="./assets/js/app.js"></script>
+</body>
+</html>
