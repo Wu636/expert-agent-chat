@@ -21,6 +21,7 @@ import {
   streamExpertChat,
 } from './expert-api.js';
 import { FIXED } from './course.js';
+import { createAttachments } from './attachments.js';
 import { FORM_TIMEOUT_POLICY, buildConfirmPayload, firstInvalidField, isExpired } from './forms.js';
 import { clockLabel, createReplyView, makeEl, renderAvatarInto } from './reply-view.js';
 import {
@@ -53,6 +54,26 @@ const DEFAULT_STARTER_PROMPTS = [
   '在没有课程材料时，你有哪些明确不做的边界？',
   '如果我想让你针对某个具体问题展开分析，我需要提供哪些信息？',
 ];
+const TRAINING_COMMON = [
+  {
+    label: '根据学校和课程的知识库，设计一份能力训练需求文档。',
+    text: '请根据____（学校）《____》课程的知识库，围绕“____”设计一份能力训练需求文档，写清角色、训练环节和评分标准，导出 Word 供我确认。先不搭建训练。',
+  },
+  {
+    label: '按确认的需求文档搭建能力训练，核验后发布到教师课库。',
+    text: '请根据我已确认的这份需求文档，在____（学校）《____》课程中搭建能力训练。先核对课程、学期和确认稿；如缺少文档，请先向我索取。核验通过后保存并发布到教师课程库，不向班级发放。',
+  },
+];
+const TRAINING_STARTERS = new Map([
+  ['TejRMCbYQw', [...TRAINING_COMMON, {
+    label: '围绕一个真实场景，设计一份简短的口语训练方案。',
+    text: '请根据____（学校）《____》课程的知识库，围绕“____”设计一份简短的口语训练方案，列出对话角色、各环节开场白和重点词汇。只看方案，先不搭建。',
+  }]],
+  ['CH0Mnvas2S', [...TRAINING_COMMON, {
+    label: '根据学生的不同回答，设计带分支的能力训练流程。',
+    text: '请根据____（学校）《____》课程的知识库，围绕“____”设计一份带分支的基础版能力训练流程，说明学生回答达标、遗漏要点或判断错误时分别如何引导、转入哪一关。只看方案，先不搭建。',
+  }]],
+]);
 const TERMINAL = ['ALL_FINISHED', 'ERROR', 'INTERRUPTED'];
 
 const state = {
@@ -146,6 +167,13 @@ const els = {
 
   toastStack: document.getElementById('toastStack'),
 };
+
+const attachments = createAttachments({
+  box: document.querySelector('.composer-box'), input: els.composerInput,
+  picker: document.getElementById('attachmentInput'), button: document.getElementById('btnAttach'),
+  list: document.getElementById('attachmentList'), changed: updateComposerState,
+  notify: message => showToast(message, { isError: true }),
+});
 
 function showToast(message, { isError = false } = {}) {
   const toast = makeEl('div', isError ? 'toast is-error' : 'toast', message);
@@ -293,6 +321,7 @@ function renderActiveTargetChrome() {
 
 /** 模板只填进输入框，由用户补全后自己发送；不覆盖用户写的内容。 */
 function fillComposer(text) {
+  if (attachments.busy) return;
   const el = els.composerInput;
   if (el.value.trim() && el.value !== state.templateText) {
     showToast('输入框里已有内容，请先发送或清空');
@@ -340,13 +369,21 @@ function sampleCard(sample) {
   return card;
 }
 
+function trainingStarters() {
+  return state.config.terminal === 'TEACHER' && TRAINING_STARTERS.get(state.selectedExpertNid);
+}
+
 function renderStarterPrompts() {
   const library = state.library?.expertNid === state.selectedExpertNid ? state.library : null;
-  els.starterLabel.textContent = library ? '提示词模板，点一下填进输入框，补全后再发送' : DEFAULT_STARTER_LABEL;
+  const training = trainingStarters();
+  const prompts = training || library?.prompts;
+  els.starterLabel.textContent = training ? '训练任务模板（点击填入，补全后再发送）'
+    : library ? '提示词模板，点一下填进输入框，补全后再发送' : DEFAULT_STARTER_LABEL;
   els.starterPromptGrid.replaceChildren(
-    ...(library
-      ? library.prompts.map((p) => starterButton(p.label, () => fillComposer(p.text)))
-      : DEFAULT_STARTER_PROMPTS.map((prompt) => starterButton(prompt, () => sendPrompt(prompt))))
+    ...(prompts
+      ? prompts.map((p) => starterButton(p.label, () => fillComposer(p.text)))
+      : DEFAULT_STARTER_PROMPTS.map((prompt) => starterButton(prompt, () =>
+        attachments.count ? fillComposer(prompt) : sendPrompt(prompt))))
   );
   els.sampleSection.classList.toggle('is-hidden', !library?.samples.length);
   els.sampleGrid.replaceChildren(...(library?.samples || []).map(sampleCard));
@@ -498,17 +535,18 @@ function updateComposerState() {
   const length = els.composerInput.value.length;
   els.composerCounter.textContent = `${length} / 4000`;
   const conv = activeConversation();
-  const phase = conv ? shownPhase(conv) : 'idle';
+  const phase = attachments.busy ? 'uploading' : conv ? shownPhase(conv) : 'idle';
   const busy = phase !== 'idle';
-  els.btnSend.disabled = busy || !els.composerInput.value.trim();
+  els.composerInput.readOnly = attachments.busy;
+  els.btnSend.disabled = busy || (!attachments.count && !els.composerInput.value.trim());
   els.btnStop.classList.toggle('is-hidden', !busy);
   els.btnStop.disabled = phase === 'stopping';
-  const stopLabel = { awaiting: '停止等待', detached: '停止任务', stopping: '正在停止…' }[phase] || '停止生成';
+  const stopLabel = { uploading: '取消上传', awaiting: '停止等待', detached: '停止任务', stopping: '正在停止…' }[phase] || '停止生成';
   if (els.btnStop.textContent !== stopLabel) els.btnStop.textContent = stopLabel;
   els.streamNoticeBar.classList.toggle('is-hidden', !busy);
   els.streamNoticeBar.classList.toggle('is-waiting', phase === 'awaiting');
   els.streamNoticeBar.classList.toggle('is-warn', phase === 'recovering' || phase === 'detached');
-  const notice = busy ? noticeText(conv) : '';
+  const notice = attachments.busy ? '正在上传附件，全部上传成功后发送…' : busy ? noticeText(conv) : '';
   if (els.streamNoticeText.textContent !== notice) els.streamNoticeText.textContent = notice;
 }
 
@@ -781,11 +819,22 @@ function resumeManually(conv, msg) {
 }
 
 async function sendPrompt(rawText) {
-  const text = String(rawText || '').trim();
+  const text = String(rawText || '').trim() || (attachments.count ? '请阅读附件，概括主要内容，先不要执行其他操作。' : '');
   const conv = activeConversation();
-  if (!text || !conv || conv.phase !== 'idle') return;
+  if (!text || !conv || conv.phase !== 'idle' || attachments.busy) return;
+  if (trainingStarters() && state.templateText && rawText.includes('____')) {
+    showToast('请先补全模板中的空白项');
+    els.composerInput.focus();
+    els.composerInput.setSelectionRange(...firstBlank(rawText));
+    return;
+  }
 
   const target = getActiveTarget();
+  const terminal = state.config.terminal;
+  const sessionId = getSessionId(conv.key);
+  const fileInfos = attachments.count ? await attachments.upload(state.config.apiBase, conv.assistantNid) : [];
+  if (!fileInfos || !isActive(conv) || terminal !== state.config.terminal || conv.phase !== 'idle' || sessionId !== getSessionId(conv.key)) return;
+  const displayText = [text, ...fileInfos.map(f => `附件：${f.fileName}`)].join('\n');
   // 旧回复上的续接入口失效
   conv.messages.forEach((m) => {
     if (m.note?.actions?.length) {
@@ -793,7 +842,7 @@ async function sendPrompt(rawText) {
       renderNow(conv, m);
     }
   });
-  const userMsg = { id: newId('u'), role: 'user', text, ts: Date.now() };
+  const userMsg = { id: newId('u'), role: 'user', text: displayText, ts: Date.now() };
   const reply = createReply({
     id: newId('a'),
     senderName: target.isAutoRouter ? state.assistant.name : target.name,
@@ -802,7 +851,9 @@ async function sendPrompt(rawText) {
   });
   reply.requestedName = target.isAutoRouter ? '' : target.name;
   conv.messages.push(userMsg, reply);
+  if (fileInfos.length) attachments.clear();
   els.composerInput.value = '';
+  state.templateText = '';
   autoResizeComposer();
 
   const turn = beginTurn(conv, reply);
@@ -811,7 +862,7 @@ async function sendPrompt(rawText) {
   conv.statusText = target.isAutoRouter
     ? `正在由 ${state.assistant.name} 路由并生成回复…`
     : `正在向 ${target.name} 请求回复…`;
-  saveActiveTurn(conv.key, turnRecord(conv, reply, text));
+  saveActiveTurn(conv.key, turnRecord(conv, reply, displayText));
   if (isActive(conv)) {
     renderConversation();
     scrollFeedToBottom(true);
@@ -823,10 +874,11 @@ async function sendPrompt(rawText) {
       assistantNid: conv.assistantNid,
       expertNid: conv.expertNid,
       prompt: text,
-      sessionId: getSessionId(conv.key),
+      fileInfos,
+      sessionId,
       traceId: reply.traceId,
       modelName: state.modelName,
-      terminal: state.config.terminal,
+      terminal,
       bizCode: state.config.bizCode,
       signal: conv.controller.signal,
       onFrame: frameHandler(conv, reply, turn, (frame, options) => applyFrame(reply, frame, options), true),
@@ -977,6 +1029,7 @@ function newSession() {
   conv.reply = null;
   conv.messages = [];
   renewSessionId(conv.key);
+  attachments.select(conv, state.config.terminal, true);
   clearActiveTurn(conv.key);
   renderConversation();
   setSidebarOpen(false);
@@ -985,7 +1038,7 @@ function newSession() {
 
 async function loadHistory(conv = activeConversation()) {
   if (!conv) return;
-  if (conv.phase !== 'idle' && conv.phase !== 'detached') {
+  if (attachments.busy || (conv.phase !== 'idle' && conv.phase !== 'detached')) {
     showToast('本轮进行中，请先完成或停止', { isError: true });
     return;
   }
@@ -1065,16 +1118,32 @@ function restoreActiveTurn() {
   recover(conv, reply, { initialDelay: 0 });
 }
 
+// 教师建训草稿只在所属专家中显示；其他入口保留原有的共享输入框。
+const sharedDraft = {};
+function switchComposer(expertNid, terminal) {
+  const previous = trainingStarters() ? activeConversation() : sharedDraft;
+  previous.draft = els.composerInput.value;
+  previous.template = state.templateText;
+  state.selectedExpertNid = expertNid;
+  state.config.terminal = terminal;
+  attachments.select(activeConversation(), terminal);
+  const next = trainingStarters() ? activeConversation() : sharedDraft;
+  els.composerInput.value = next.draft || '';
+  state.templateText = next.template || '';
+  autoResizeComposer();
+  updateComposerState();
+  renderStarterPrompts();
+}
+
 function selectExpert(expertNid) {
   if (expertNid === FIXED.expertNid) {
     window.location.assign('./materials.html');
     return;
   }
-  state.selectedExpertNid = expertNid || '';
+  switchComposer(expertNid || '', state.config.terminal);
   updateUrlState();
   renderExpertPicker();
   renderActiveTargetChrome();
-  renderStarterPrompts();
   renderConversation();
   restoreActiveTurn();
   setSidebarOpen(false);
@@ -1223,6 +1292,7 @@ function downloadFile(filename, content, mimeType) {
 }
 
 async function bootstrapWorkbench() {
+  attachments.cancel();
   showScreen('loading');
   try {
     state.config = resolveConfigFromLocation(window.location.search);
@@ -1264,6 +1334,7 @@ async function bootstrapWorkbench() {
     renderActiveTargetChrome();
     renderStarterPrompts();
 
+    attachments.select(activeConversation(), state.config.terminal);
     showScreen('workbench');
     renderConversation();
     restoreActiveTurn();
@@ -1305,7 +1376,7 @@ function bindEvents() {
 
   els.btnRoleTeacher.addEventListener('click', () => {
     if (!state.config || state.config.terminal === 'TEACHER') return;
-    state.config.terminal = 'TEACHER';
+    switchComposer(state.selectedExpertNid, 'TEACHER');
     renderTerminalSwitch();
     updateUrlState();
     showToast('已切换为教师端身份 (TEACHER)');
@@ -1313,7 +1384,7 @@ function bindEvents() {
 
   els.btnRoleStudent.addEventListener('click', () => {
     if (!state.config || state.config.terminal === 'STUDENT') return;
-    state.config.terminal = 'STUDENT';
+    switchComposer(state.selectedExpertNid, 'STUDENT');
     renderTerminalSwitch();
     updateUrlState();
     showToast('已切换为学生端身份 (STUDENT) — 需该专家技能支持学生角色');
@@ -1352,6 +1423,7 @@ function bindEvents() {
   els.btnScrollBottom.addEventListener('click', () => scrollFeedToBottom(true));
 
   els.composerInput.addEventListener('input', () => {
+    if (!els.composerInput.value) state.templateText = '';
     autoResizeComposer();
     updateComposerState();
   });
@@ -1369,7 +1441,7 @@ function bindEvents() {
     }
   });
   els.btnSend.addEventListener('click', () => sendPrompt(els.composerInput.value));
-  els.btnStop.addEventListener('click', () => stopConversation(activeConversation()));
+  els.btnStop.addEventListener('click', () => attachments.busy ? attachments.cancel() : stopConversation(activeConversation()));
 
   els.switchAssistantForm.addEventListener('submit', (e) => {
     e.preventDefault();

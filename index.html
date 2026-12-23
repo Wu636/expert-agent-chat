@@ -178,15 +178,20 @@
             <span id="streamNoticeText">正在调度专家回复…</span>
           </div>
           <div class="composer-box">
+            <div id="attachmentList" class="attachment-list" aria-live="polite" aria-label="待发送附件"></div>
             <textarea
               id="composerInput"
               class="composer-input"
               rows="1"
               maxlength="4000"
-              placeholder="输入你想咨询的问题，Enter 发送，Shift + Enter 换行"
+              placeholder="输入问题或拖入文件，Enter 发送，Shift + Enter 换行"
               aria-label="提问输入框"
             ></textarea>
             <div class="composer-actions">
+              <input id="attachmentInput" type="file" hidden multiple>
+              <button id="btnAttach" type="button" aria-label="添加本地文件" title="添加本地文件，也可直接拖入（最多 10 个，每个 200 MB）">
+                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 4v16M4 12h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+              </button>
               <span id="composerCounter" class="composer-counter">0 / 4000</span>
               <select id="modelSelect" class="model-select is-hidden" aria-label="选择模型"></select>
               <div class="composer-btns">

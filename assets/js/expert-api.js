@@ -55,7 +55,12 @@ export async function requestJson(apiBase, path, { method = 'GET', body = null, 
     signal,
   };
   if (body !== null) {
-    options.body = JSON.stringify(body);
+    if (body instanceof FormData) {
+      delete options.headers['Content-Type']; // 浏览器自动生成 multipart boundary
+      options.body = body;
+    } else {
+      options.body = JSON.stringify(body);
+    }
   }
 
   let response;
@@ -330,6 +335,22 @@ async function readSse(response, { onFrame, onEvent } = {}) {
   return { terminalEvent: terminalEvent || 'EOF', lastEventId };
 }
 
+export async function uploadChatFile(apiBase, assistantNid, file, signal) {
+  const body = new FormData();
+  body.append('file', file);
+  body.append('agentNid', assistantNid);
+  body.append('appCode', assistantNid);
+  const data = await requestJson(apiBase, '/basic-resource/file/easy/upload', {
+    method: 'POST', body, signal,
+  });
+  const fileUrl = data?.ossUrl || data?.fileUrl;
+  const fileNid = data?.fileId || data?.fileNid || data?.nid;
+  if (!fileNid || !/^https:\/\//i.test(fileUrl) || !URL.canParse(fileUrl)) {
+    throw new ExpertApiError('平台未返回有效的文件标识或地址');
+  }
+  return { fileNid: String(fileNid), fileUrl, fileName: file.name };
+}
+
 export async function streamExpertChat(
   apiBase,
   {
@@ -337,6 +358,7 @@ export async function streamExpertChat(
     assistantNid,
     expertNid = '',
     prompt,
+    fileInfos = [],
     sessionId,
     traceId = createTraceId(),
     modelName = 'Auto',
@@ -368,6 +390,7 @@ export async function streamExpertChat(
       answerChatNid,
       msgKey,
       inputChatNid,
+      ...(fileInfos.length ? { fileInfos } : {}),
     },
     userInput: prompt,
     traceId,

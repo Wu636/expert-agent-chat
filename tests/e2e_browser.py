@@ -615,6 +615,160 @@ def switch_experts(app, tag):
     assert history["sessionId"] == bodies[1]["sessionId"]
 
 
+def attachment_flow(app, tag):
+    page = app.page
+    app.open()
+    box = page.locator('#composerInput')
+    cards = page.locator('.attachment-card')
+    send = page.locator('#btnSend')
+    uploads = []
+
+    def upload(route):
+        uploads.append(route.request)
+        if len(uploads) == 2:
+            return route.fulfill(json={'code': 500, 'msg': '模拟失败'})
+        return route.fulfill(json={'code': 200, 'data': {
+            'fileId': f'file{len(uploads)}', 'ossUrl': f'https://example.org/{len(uploads)}'}})
+
+    page.route('**/basic-resource/file/easy/upload', upload)
+    with page.expect_file_chooser() as chooser:
+        page.get_by_role('button', name='添加本地文件').click()
+    assert chooser.value.is_multiple()
+    chooser.value.set_files({'name': '能力训练需求.docx', 'mimeType': 'application/octet-stream', 'buffer': training_docx()})
+    expect(cards).to_have_count(1)
+    expect(send).to_be_enabled()
+    box.evaluate('''el => {
+      const dt = new DataTransfer();
+      for (const name of ['选题方向.pdf','选题方向.pdf','删除.txt','不支持.exe'])
+        dt.items.add(new File(['test'],name,{lastModified: 123}));
+      for(const type of ['dragover','drop']) {
+        const event = new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer:dt});
+        el.dispatchEvent(event);
+        if (!event.defaultPrevented) throw Error('unhandled drop');
+      }
+    }''')
+    expect(cards).to_have_count(3)
+    page.get_by_role('button', name='移除 删除.txt').click()
+    expect(cards).to_have_count(2)
+    box.fill('请根据附件设计训练流程，先不搭建。')
+    app.shot(tag)
+    assert no_overflow(app) and not uploads and not calls('chat/stream')
+    box.press('Enter')
+    expect(cards.last).to_contain_text('上传失败')
+    expect(box).to_have_value('请根据附件设计训练流程，先不搭建。')
+    assert not calls('chat/stream')
+    send.click()
+    expect(app.feed).to_contain_text('附件：选题方向.pdf')
+    expect(app.feed).to_contain_text('我是')
+    expect(cards).to_have_count(0)
+    assert len(uploads) == 3 and all('multipart/form-data; boundary=' in r.headers['content-type'] for r in uploads)
+    req, = calls('chat/stream')
+    assert req['body']['userInput'] == '请根据附件设计训练流程，先不搭建。'
+    assert 'fileInfos' not in req['body']
+    files = req['body']['metaData']['fileInfos']
+    assert [(f['fileName'], f['fileNid']) for f in files] == [('能力训练需求.docx','file1'),('选题方向.pdf','file3')]
+    assert files[1] == {'fileNid':'file3','fileName':'选题方向.pdf','fileUrl':'https://example.org/3'}
+    expect(page.locator('#btnStop')).to_be_hidden()
+    app.send('普通问题')
+    expect(app.feed.locator('.is-user')).to_have_count(2)
+    expect(page.locator('#btnStop')).to_be_hidden()
+    assert 'fileInfos' not in calls('chat/stream')[-1]['body']
+    assert 'fileInfos' not in calls('chat/stream')[-1]['body']['metaData']
+
+
+def attachment_isolation(app, tag):
+    page = app.page
+    app.open()
+    cards = page.locator('.attachment-card')
+    held = []
+    page.route('**/basic-resource/file/easy/upload', lambda route: held.append(route))
+    page.locator('#attachmentInput').set_input_files({'name':'仅本轮.txt','mimeType':'text/plain','buffer':b'test'})
+    page.locator('#btnRoleStudent').click()
+    expect(cards).to_have_count(0)
+    page.locator('#btnRoleTeacher').click()
+    expect(cards).to_have_count(1)
+    page.locator('#expertList [data-expert-nid="expertCase1"]').click()
+    expect(cards).to_have_count(0)
+    page.locator('#btnSelectAutoRouter').click()
+    expect(cards).to_have_count(1)
+    with page.expect_request('**/basic-resource/file/easy/upload'):
+        page.locator('#btnSend').click()
+    expect(page.locator('#btnStop')).to_have_text('取消上传')
+    page.locator('#composerInput').press('Enter')
+    page.locator('#btnStop').click()
+    expect(cards).to_contain_text('待发送')
+    assert len(held) == 1
+    held[0].abort()
+    page.locator('#btnNewSession').click()
+    expect(cards).to_have_count(0)
+    assert not calls('chat/abandoned') and not calls('chat/stream')
+    page.locator('#expertList [data-expert-nid="expertCase1"]').click()
+    page.route('**/basic-resource/file/easy/upload', lambda route: route.fulfill(json={
+        'code': 200, 'data': {'fileId':'file4','ossUrl':'https://example.org/4'}}))
+    page.locator('#attachmentInput').set_input_files({'name':'案例.txt','mimeType':'text/plain','buffer':b'test'})
+    page.locator('#btnSend').click()
+    expect(app.feed).to_contain_text('我是')
+    req, = calls('chat/stream')
+    assert req['body']['metaData']['subAgentNIds'] == ['expertCase1']
+    assert req['body']['metaData']['fileInfos'] == [{'fileNid':'file4','fileName':'案例.txt','fileUrl':'https://example.org/4'}]
+
+
+def training_starters(app, tag):
+    from unittest.mock import patch
+    light, full = 'TejRMCbYQw', 'CH0Mnvas2S'
+    page = app.page
+    box = page.locator('#composerInput')
+    cards = page.locator('.starter-btn')
+
+    def sidebar_click(selector):
+        if page.locator('#btnOpenSidebar').is_visible() and not page.locator('#drawerBackdrop').is_visible():
+            page.locator('#btnOpenSidebar').click()
+        page.locator(selector).click()
+
+    with patch.dict(mock_server.EXPERTS, {light: '训练专家--轻量化', full: '训练专家'}):
+        app.open()
+        sidebar_click(f'#expertList [data-expert-nid="{light}"]')
+        expect(page.locator('#starterLabel')).to_contain_text('训练任务模板')
+        expect(cards).to_have_count(3)
+        expect(cards.nth(2)).to_contain_text('口语训练')
+        if page.locator('#btnOpenSidebar').is_visible():
+            page.wait_for_function("document.getElementById('expertSidebar').getBoundingClientRect().right <= 1")
+        app.shot(tag)
+        assert no_overflow(app)
+        cards.first.click()
+        expect(box).to_have_value(re.compile('知识库.*能力训练需求文档.*先不搭建'))
+        assert box.evaluate('e => e.value.slice(e.selectionStart, e.selectionEnd)') == '____'
+        cards.nth(1).click()
+        expect(box).to_have_value(re.compile('确认.*搭建能力训练.*发布到教师课程库'))
+        page.keyboard.insert_text('示范大学')
+        draft = box.input_value()
+        assert '示范大学' in draft
+        cards.nth(2).click()
+        expect(box).to_have_value(draft)
+        box.press('Enter')
+        assert box.evaluate('e => e.value.slice(e.selectionStart, e.selectionEnd)') == '____'
+        sidebar_click(f'#expertList [data-expert-nid="{full}"]')
+        expect(box).to_have_value('')
+        expect(cards.nth(2)).to_contain_text('分支')
+        cards.nth(2).click()
+        expect(box).to_have_value(re.compile('分支.*先不搭建'))
+        sidebar_click('#btnRoleStudent')
+        expect(page.locator('#starterLabel')).to_contain_text('快捷试探问题')
+        expect(box).to_have_value('')
+        sidebar_click('#btnRoleTeacher')
+        expect(box).to_have_value(re.compile('分支'))
+        sidebar_click('#expertList [data-expert-nid="expertCase1"]')
+        expect(cards.first).to_contain_text('请简单介绍')
+        expect(box).to_have_value('')
+        sidebar_click(f'#expertList [data-expert-nid="{light}"]')
+        expect(box).to_have_value(draft)
+        assert not calls('chat/stream')
+        box.fill(draft.replace('____', '酒店管理'))
+        page.locator('#btnSend').click()
+        expect(app.feed).to_contain_text('我是训练专家--轻量化。')
+        assert [r['body']['metaData']['subAgentNIds'] for r in calls('chat/stream')] == [[light]]
+
+
 def sample_library(app, tag):
     """把正式样例库挂到模拟专家上，检查展示、填入输入框和切换专家。"""
     page = app.page
@@ -823,6 +977,11 @@ def training_preview(app, tag):
 
 
 SCENARIOS = {
+    'files_desktop': (attachment_flow, {}),
+    'files_mobile': (attachment_flow, {'viewport': MOBILE}),
+    'files_isolation': (attachment_isolation, {}),
+    'starters_desktop': (training_starters, {}),
+    'starters_mobile': (training_starters, {'viewport': MOBILE}),
     'process_desktop': (process_preview, {}),
     'process_mobile': (process_preview, {'viewport': MOBILE}),
     "training_desktop": (training_preview, {}),
