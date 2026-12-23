@@ -17,7 +17,7 @@ function stage(label, ...names) {
 stage('核对任务要求', '技能文件理解中', '读取技能说明');
 stage('回顾相关信息', '记忆搜索', '搜索记忆');
 stage('阅读相关材料', '读取文件', 'read_file');
-stage('整理交付文件', '写入文件', '写入交付文件', 'write_file', 'docx_writer');
+stage('整理交付文件', '编辑文件', '写入文件', '写入交付文件', 'write_file', 'docx_writer');
 stage('查找课程资料', '课程检索', '知识库检索', 'list_resources', 'course_lookup');
 stage('阅读课程资料', 'read_resource');
 stage('整理训练需求', '需求设计', 'gen_requirement');
@@ -38,6 +38,12 @@ stage('保存训练结果', '保存训练', 'save_task');
 stage('发布训练任务', '发布训练', 'publish_basic', 'publish_pro', 'publish_task');
 
 const GENERIC_PROGRESS = '正在处理当前任务';
+// 命令开头允许切换目录，以及用 echo / printf 把输入传给脚本。
+const LEAD = String.raw`^(?:cd\s+[^;&|\n]+&&\s*)?`;
+const PIPED = String.raw`(?:(?:echo|printf)\s+(?:(?:'[^']*'|"[^"\n]*")\s*)+\|\s*)?`;
+const PYTHON = String.raw`(?:\S*\/)?python(?:3(?:\.\d+)?)?\s+`;
+const SCRIPT_CALL = new RegExp(`${LEAD}${PIPED}${PYTHON}` + String.raw`(?:-[Bu]+\s+)*(?:"([^"\n]+)"|'([^'\n]+)'|([^\s'";&|]+))(?=\s|$)`);
+const LINK_CALL = new RegExp(`${LEAD}${PYTHON}` + String.raw`-c\s+["']\s*from tools\.out_service\.workspace import import_local_file\b`);
 // 仅识别直接调用的 Python 入口；不在参数、文档正文或命令输出中搜索脚本名。
 export function businessProgressForTool(name, detail = '') {
   const key = String(name || '').trim().toLowerCase();
@@ -48,7 +54,8 @@ export function businessProgressForTool(name, detail = '') {
   if (typeof command !== 'string') return GENERIC_PROGRESS;
   if (command.startsWith('{')) command = parseExtra(command)?.command;
   if (typeof command !== 'string') return GENERIC_PROGRESS;
-  const match = command.trim().match(/^(?:cd\s+[^;&|\n]+&&\s*)?(?:\S*\/)?python(?:3(?:\.\d+)?)?\s+(?:-[Bu]+\s+)*(?:"([^"\n]+)"|'([^'\n]+)'|([^\s'";&|]+))(?=\s|$)/);
+  if (LINK_CALL.test(command.trim())) return '正在准备演示链接';
+  const match = command.trim().match(SCRIPT_CALL);
   if (!match) return GENERIC_PROGRESS;
   const file = (match[1] || match[2] || match[3]).split('/').at(-1);
   if (!file.endsWith('.py')) return GENERIC_PROGRESS;
@@ -56,6 +63,8 @@ export function businessProgressForTool(name, detail = '') {
   const args = command.trim().slice(match[0].length).trim();
   const action = args.split(/\s+/, 1)[0];
   if (/(?:^|\s)(?:--(?:dry[-_]run|preview|check|help|status|validate-only)|-h)(?:[=\s]|$)/i.test(args)) return GENERIC_PROGRESS;
+  if (script === '__main__' && /^--action\s+generate_multimodal_image(?:\s|$)/.test(args)) return '正在生成网页配图';
+  if (/^checks?\d*$/.test(script)) return '正在检查网页效果';
   if (script === 'planner' && action === 'check') return '正在核对训练方案';
   if (script === 'director' && action === 'merge') return '正在合并各关剧本';
   if (script === 'gen_requirement') {
@@ -69,10 +78,11 @@ export function businessProgressForTool(name, detail = '') {
 export function currentBusinessProgress(msg) {
   const last = msg.log.at(-1);
   if (pendingForm(msg)?.status === 'pending') return '等待你的确认';
-  if (last?.t === 'tool') return last.progress;
+  const steps = msg.log.filter((item) => item.t === 'tool').length;
+  if (last?.t === 'tool') return last.progress === GENERIC_PROGRESS ? `${GENERIC_PROGRESS}（第 ${steps} 步）` : last.progress;
   if (last?.t === 'answer') return '正在整理专家回复';
   if (last?.t === 'form') return '正在处理你的选择';
-  return '正在分析任务需求';
+  return steps ? '正在考虑下一步' : '正在分析任务需求';
 }
 
 export function safeHttpUrl(value) {

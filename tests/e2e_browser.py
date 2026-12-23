@@ -564,6 +564,21 @@ def hostile_text(app, tag):
     assert app.page.locator("#messageList img[src='x']").count() == 0
 
 
+def markdown_text(app, tag):
+    """编号识别不能改动正文：顿号后面还是数字时，是列举，不是序号。"""
+    app.open()
+    render = """async (text) => {
+      const { renderMarkdownSafe } = await import('./assets/js/markdown.js');
+      const box = document.createElement('div');
+      renderMarkdownSafe(box, text);
+      return [box.querySelectorAll('ol').length, box.textContent];
+    }"""
+    for text in ("1、2、3 关都要做完才算通过", "3、4 关合并", "2024、2025 两届学生"):
+        assert app.page.evaluate(render, text) == [0, text], text
+    assert app.page.evaluate(render, "1、先读案情\n2、再做判断") == [1, "先读案情再做判断"]
+    assert app.page.evaluate(render, "1. 先读案情\n2. 再做判断") == [1, "先读案情再做判断"]
+
+
 def switch_experts(app, tag):
     app.open()
     page = app.page
@@ -835,6 +850,7 @@ SCENARIOS = {
     "reload_pending_form": (reload_pending_form, {}),
     "reload_replayed_form": (reload_replayed_form, {}),
     "hostile_text": (hostile_text, {}),
+    "markdown_text": (markdown_text, {}),
     "switch_experts": (switch_experts, {}),
     "model_picker": (model_picker, {"model_picker": True}),
     "model_hidden": (model_hidden_by_default, {}),

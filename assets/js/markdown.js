@@ -133,7 +133,8 @@ function appendTable(container, { header, divider }, lines, index) {
 }
 
 const SECTION = /^\*\*([^*\n]{2,80})\*\*[:：]?$/;
-const ORDERED = /^(\d{1,5})(?:[.)]\s+|、\s*)/;
+// 顿号后面还是数字时是列举（“1、2、3 关”），不是序号，保留原文。
+const ORDERED = /^(\d{1,5})(?:[.)]\s+|、(?!\s*\d)\s*)/;
 
 /**
  * Safely render Markdown text into container via pure DOM manipulation.

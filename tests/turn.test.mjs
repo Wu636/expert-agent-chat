@@ -4,6 +4,7 @@ import {
   applyFrame,
   businessProgressForTool,
   buildBlocks,
+  currentBusinessProgress,
   createReply,
   createResumeMerger,
   mapHistoryRows,
@@ -79,6 +80,34 @@ test('统一的执行命令按已知脚本名映射业务阶段，未知脚本�
   assert.doesNotMatch(JSON.stringify(injected.log), /inject_basic|course task|python3/);
   const unknown = run([script('python3 scripts/unknown.py --config config.md')]);
   assert.equal(unknown.log[0].progress, '正在处理当前任务');
+});
+
+test('制作网页时的常见命令也能看出进展，参数里的同名文字不会误判', () => {
+  const progress = (command) => businessProgressForTool('执行命令', command);
+  const lookup = `echo '{"course_name":"数据法学","keyword":"个人信息"}' | python3 scripts/course_lookup.py`;
+  assert.equal(progress(lookup), '正在查找课程资料');
+  assert.equal(progress(`cd /app/skills/course-knowledge-search && ${lookup}`), '正在查找课程资料');
+  assert.equal(progress(`printf '%s' '{}' | python3 scripts/course_lookup.py 2>&1 | head -40`), '正在查找课程资料');
+  assert.equal(progress('python3 scripts/__main__.py --action generate_multimodal_image --prompt "夜晚的办公室"'), '正在生成网页配图');
+  assert.equal(progress('cd output/demo-1 && python3 checks2.py'), '正在检查网页效果');
+  assert.equal(progress('cd /app && python3 -c "\nfrom tools.out_service.workspace import import_local_file\nprint(1)"'), '正在准备演示链接');
+  assert.equal(businessProgressForTool('编辑文件'), '正在整理交付文件');
+  for (const command of [`echo 'python3 scripts/course_lookup.py'`, `echo x | cat scripts/course_lookup.py`,
+    'python3 scripts/__main__.py --action other --prompt "generate_multimodal_image"', 'cat checks.py',
+    `echo 'a' | python3 scripts/publish_pro.py course task --dry-run`]) {
+    assert.equal(progress(command), '正在处理当前任务', command);
+  }
+});
+
+test('认不出的步骤带上序号，长任务里能看出还在推进；已经动手后不再说在分析需求', () => {
+  const msg = run([reason('想')]);
+  assert.equal(currentBusinessProgress(msg), '正在分析任务需求');
+  feed(msg, [tool('1', '读取文件')]);
+  assert.equal(currentBusinessProgress(msg), '正在阅读相关材料');
+  feed(msg, [tool('2'), tool('3')]);
+  assert.equal(currentBusinessProgress(msg), '正在处理当前任务（第 3 步）');
+  feed(msg, [reason('再想')]);
+  assert.equal(currentBusinessProgress(msg), '正在考虑下一步');
 });
 
 test('脚本引用、状态查询和预演不显示为发布，明确执行时只表示进行中', () => {
