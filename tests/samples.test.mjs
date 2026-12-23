@@ -20,6 +20,12 @@ test('参考样例的提示词写明样例名和玩法，并留出要填的空',
   assert.match(text, /知识点：____/);
 });
 
+test('提示词按课程名称找课，不要求填写课程 ID', () => {
+  const texts = [samplePrompt({ title: '夜雨', play: '沉浸叙事' }), ...raw.prompts.map((p) => p.text)];
+  texts.forEach((text) => assert.doesNotMatch(text, /课程\s*ID/i));
+  assert.ok(raw.prompts.some((p) => p.text.includes('课程名称：____')));
+});
+
 test('定位第一个要填的空，没有空时返回末尾', () => {
   assert.deepEqual(firstBlank('课程：____\n知识点：____'), [3, 7]);
   assert.deepEqual(firstBlank('没有空'), [3, 3]);

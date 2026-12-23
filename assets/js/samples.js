@@ -27,7 +27,7 @@ export async function loadLibrary() {
 }
 
 export function samplePrompt({ title, play }) {
-  return `请参考样例《${title}》的${play}玩法，为我的课做一个互动演示网页。\n课程：${BLANK}\n知识点：${BLANK}\n课程 ID（选填）：${BLANK}`;
+  return `请参考样例《${title}》的${play}玩法，为我的课做一个互动演示网页。\n课程：${BLANK}\n知识点：${BLANK}`;
 }
 
 export function firstBlank(text) {
