@@ -1,3 +1,5 @@
+import { wordCard, wordFile } from './docx-preview.js';
+
 function isSafeHttpUrl(raw) {
   try {
     const u = new URL(raw);
@@ -13,7 +15,7 @@ function isSafeHttpUrl(raw) {
  */
 function appendInline(parent, text) {
   const tokenRe =
-    /(`[^`]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[[^\]\n]+\]\((https?:\/\/[^\s)]+)\))/g;
+    /`[^`]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[[^\]\n]+\]\(https?:\/\/(?:[^\s()]|\([^\s()]*\))+\)|https:\/\/[^\s<>，。；！？）)\]`*]+/gi;
   let lastIndex = 0;
   let match;
 
@@ -28,7 +30,7 @@ function appendInline(parent, text) {
       parent.appendChild(code);
     } else if (token.startsWith('**') && token.endsWith('**')) {
       const strong = document.createElement('strong');
-      strong.textContent = token.slice(2, -2);
+      appendInline(strong, token.slice(2, -2));
       parent.appendChild(strong);
     } else if (token.startsWith('*') && token.endsWith('*')) {
       const em = document.createElement('em');
@@ -38,7 +40,10 @@ function appendInline(parent, text) {
       const closeBracket = token.indexOf('](');
       const label = token.slice(1, closeBracket);
       const href = token.slice(closeBracket + 2, -1);
-      if (isSafeHttpUrl(href)) {
+      const file = wordFile(href, label);
+      if (file) {
+        parent.appendChild(wordCard(file));
+      } else if (isSafeHttpUrl(href)) {
         const a = document.createElement('a');
         a.href = href;
         a.target = '_blank';
@@ -48,6 +53,11 @@ function appendInline(parent, text) {
       } else {
         parent.appendChild(document.createTextNode(token));
       }
+    } else {
+      const href = token.replace(/[.,;!]+$/, '');
+      const file = wordFile(href);
+      if (file) parent.append(wordCard(file), token.slice(href.length));
+      else parent.append(token);
     }
     lastIndex = tokenRe.lastIndex;
   }
@@ -56,6 +66,74 @@ function appendInline(parent, text) {
     parent.appendChild(document.createTextNode(text.slice(lastIndex)));
   }
 }
+
+function tableCells(line) {
+  const value = line.trim().replace(/^\|/, '');
+  const cells = [];
+  let current = '';
+  // 转义竖线和行内代码里的竖线不是列边界。
+  for (const [token] of value.matchAll(/\\\||`[^`]+`|./gu)) {
+    if (token === '|') {
+      cells.push(current.trim());
+      current = '';
+    } else {
+      current += token === '\\|' ? '|' : token;
+    }
+  }
+  if (current) cells.push(current.trim());
+  return cells;
+}
+
+function tableStart(lines, index) {
+  if (!lines[index].includes('|') || !lines[index + 1]?.includes('|')) return null;
+  const divider = tableCells(lines[index + 1]);
+  if (!divider.length || !divider.every((s) => /^:?-{3,}:?$/.test(s))) return null;
+  const header = tableCells(lines[index]);
+  return header.length === divider.length ? { header, divider } : null;
+}
+
+function appendTable(container, { header, divider }, lines, index) {
+  const wrapper = document.createElement('div');
+  wrapper.className = 'table-scroll';
+  wrapper.tabIndex = 0;
+  wrapper.setAttribute('role', 'region');
+  wrapper.setAttribute('aria-label', '回复表格');
+  const hint = document.createElement('div');
+  hint.className = 'table-hint';
+  hint.textContent = '左右滑动查看完整表格';
+  const table = document.createElement('table');
+  table.className = 'md-table';
+  function addRow(section, cells, tag) {
+    const row = section.insertRow();
+    cells.forEach((text, col) => {
+      const cell = document.createElement(tag);
+      if (tag === 'th') cell.scope = 'col';
+      if (divider[col].endsWith(':')) cell.style.textAlign = divider[col].startsWith(':') ? 'center' : 'right';
+      appendInline(cell, text);
+      row.append(cell);
+    });
+  }
+  addRow(table.createTHead(), header, 'th');
+  const body = table.createTBody();
+  let next = index + 2;
+  while (lines[next]?.includes('|') && !lines[next].trimStart().startsWith('```')) {
+    const row = tableCells(lines[next]);
+    if (row.length !== header.length) break; // 流式未写完的行先保留原文
+    addRow(body, row, 'td');
+    next += 1;
+  }
+  wrapper.append(table, hint);
+  container.append(wrapper);
+  const updateOverflow = () => {
+    wrapper.classList.toggle('is-overflowing', table.scrollWidth > wrapper.clientWidth + 1);
+  };
+  updateOverflow();
+  if ('ResizeObserver' in window) new ResizeObserver(updateOverflow).observe(wrapper);
+  return next;
+}
+
+const SECTION = /^\*\*([^*\n]{2,80})\*\*[:：]?$/;
+const ORDERED = /^(\d{1,5})(?:[.)]\s+|、\s*)/;
 
 /**
  * Safely render Markdown text into container via pure DOM manipulation.
@@ -118,6 +196,22 @@ export function renderMarkdownSafe(container, rawText) {
       continue;
     }
 
+    const table = tableStart(lines, i);
+    if (table) {
+      i = appendTable(container, table, lines, i);
+      continue;
+    }
+
+    // Standalone bold lines are usually section headings in expert deliverables.
+    const strongHeading = trimmed.match(SECTION);
+    if (strongHeading) {
+      const h = document.createElement('h3');
+      appendInline(h, strongHeading[1]);
+      container.appendChild(h);
+      i += 1;
+      continue;
+    }
+
     // Unordered list
     if (/^[-*+]\s+/.test(trimmed)) {
       const ul = document.createElement('ul');
@@ -132,11 +226,13 @@ export function renderMarkdownSafe(container, rawText) {
     }
 
     // Ordered list
-    if (/^\d+\.\s+/.test(trimmed)) {
+    const first = trimmed.match(ORDERED);
+    if (first) {
       const ol = document.createElement('ol');
-      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+      ol.start = Number(first[1]);
+      while (i < lines.length && ORDERED.test(lines[i].trimStart())) {
         const li = document.createElement('li');
-        appendInline(li, lines[i].replace(/^\s*\d+\.\s+/, ''));
+        appendInline(li, lines[i].trimStart().replace(ORDERED, ''));
         ol.appendChild(li);
         i += 1;
       }
@@ -144,28 +240,10 @@ export function renderMarkdownSafe(container, rawText) {
       continue;
     }
 
-    // Paragraph (coalesce contiguous plain lines)
-    const paraLines = [];
-    while (i < lines.length) {
-      const cur = lines[i].trim();
-      if (
-        !cur ||
-        cur.startsWith('```') ||
-        /^#{1,4}\s+/.test(cur) ||
-        cur.startsWith('>') ||
-        /^[-*+]\s+/.test(cur) ||
-        /^\d+\.\s+/.test(cur)
-      ) {
-        break;
-      }
-      paraLines.push(lines[i]);
-      i += 1;
-    }
+    // 专家经常不在正文与标题、表格之间留空行。逐行判断，避免吞掉后续块。
     const p = document.createElement('p');
-    paraLines.forEach((pLine, idx) => {
-      if (idx > 0) p.appendChild(document.createElement('br'));
-      appendInline(p, pLine);
-    });
+    appendInline(p, line);
     container.appendChild(p);
+    i += 1;
   }
 }

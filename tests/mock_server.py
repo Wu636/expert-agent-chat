@@ -19,9 +19,32 @@ FIXED_NID = "sbFpN15laL"
 EXPERTS = {"expertWeb01": "HTML网页生成专家", "expertCase1": "案例分析专家"}
 ARTIFACT = "https://apps.polymas.com/site/s/Ab12Cd/index.html"
 EVIL = "<img src=x onerror=window.__xss=1>"
+WORD_URL = "https://files.example.com/plan.docx?signature=a%2Bb&v=2"
+TRAINING_REPLY = f"""需求稿已整理好。请先看四关的过关证据，再确认评分安排。
+[预制菜包装设计·多角色需求访谈-能力训练需求文档.docx]({WORD_URL})
+**四关设计**
+| 关 | 学生要做的动作 | 过关证据 |
+|---|---|---|
+| 需求澄清 | 把“怕不好带”追问成具体的购买、返程和储存场景。 | 复述三条带场景的需求，并接受角色纠正。 |
+| 结构核对 | 向工艺顾问说明哪层密封、哪层保护。 | 分清内外包装功能，说清课堂测试的局限。 |
+| 场景判断 | 判断哪些问题靠包装解决，哪些需要配送配合。 | 给出组合方案，标明落地条件。 |
+| 汇总复盘 | 交付《多方需求整理表》。 | 角色、需求、设计要求、来源四列齐全。 |
+**请确认**
+1、四关按 30、20、30、20 分分配，合计 **100 分**。
+2、是否保留课堂测试与真实运输试验的区别？"""
 
 LOCK = threading.Lock()
 STATE = {"log": [], "turns": {}, "flags": {}, "abandoned": set()}
+
+PROGRESS_COMMANDS = ['list_resources.py --course-knowledge SECRET'] * 18 + [
+    'gen_requirement.py --query SECRET', 'planner.py check confirmed.json plan.json',
+    'gen_requirement.py design.json --out SECRET.docx',
+]
+
+
+def progress_event(i):
+    command = 'python3 /app/SECRET/scripts/' + PROGRESS_COMMANDS[i]
+    return {'id': str(i), 'name': '执行命令', 'content': json.dumps({'command': command})}
 
 
 def beijing_now():
@@ -29,7 +52,7 @@ def beijing_now():
 
 
 def scenario_of(prompt):
-    for key in ("确认失败", "提交后掉线", "中途断线", "续接用尽", "慢任务", "长任务", "停止失败",
+    for key in ("过程折叠", "四关设计", "确认失败", "提交后掉线", "中途断线", "续接用尽", "慢任务", "长任务", "停止失败",
                 "超时续接", "超时无续接", "超时晚续接", "重播保持", "暂停失败", "单题表单", "恶意内容", "只有心跳", "刷新待答", "刷新重播"):
         if key in prompt:
             return key
@@ -244,6 +267,23 @@ class Handler(SimpleHTTPRequestHandler):
             return self.course_stream(turn)
         self.route_info()
 
+        if scenario == "过程折叠":
+            self.emit('REASONING', '整理训练材料。', agent='训练专家')
+            for i in range(19):
+                self.emit('TOOL_REQUEST', agent='训练专家', data=progress_event(i))
+            self.answer('四关草稿已整理好，正在核对训练方案。', agent='训练专家')
+            self.emit('TOOL_REQUEST', agent='训练专家', data=progress_event(19))
+            if not self.heartbeat_until(turn, 'release'):
+                return self.end_sse()
+            self.emit('TOOL_REQUEST', agent='训练专家', data=progress_event(20))
+            self.answer(TRAINING_REPLY, agent='训练专家')
+            return self.done()
+
+        if scenario == "四关设计":
+            split = TRAINING_REPLY.index("结构核对")
+            self.answer(TRAINING_REPLY[:split], TRAINING_REPLY[split:], agent="训练专家")
+            return self.done()
+
         if scenario == "直接回答":
             self.emit("REASONING", "先判断需求，", agent=agent, additional=True)
             self.emit("REASONING", "再给出简要回答。", agent=agent, additional=True)
@@ -434,6 +474,13 @@ class Handler(SimpleHTTPRequestHandler):
                 row.update(msgText="开始之前先确认一个信息。历史记录：平台已按建议选项继续完成。")
             elif scenario == "中途断线":
                 row.update(msgText="阶段一结论：资料已整理完毕。最终结果：网页已生成。")
+            elif scenario == '过程折叠':
+                row.update(msgText=TRAINING_REPLY, resources=[
+                    event('TOOL_REQUEST', i, data=progress_event(i))
+                    for i in range(len(PROGRESS_COMMANDS))
+                ] + [event('ANSWER', len(PROGRESS_COMMANDS), text=TRAINING_REPLY)])
+            elif scenario == "四关设计":
+                row.update(msgText=TRAINING_REPLY)
             elif scenario == "直接回答":
                 row.update(msgText=f"历史回答：{turn['prompt'][:20]}")
             else:

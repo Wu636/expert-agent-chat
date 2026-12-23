@@ -9,6 +9,72 @@ const HIDDEN_TOOLS = new Set(['询问用户']); // 紧接着就是表单本身�
 const OVERLAP_PROBE = 30;
 const MIN_PROBE = 8; // 更短的残句（如单个句号）会错配到任意位置
 
+// 只认完整动作名。工具请求表示意图，不是成功回执。
+const STAGES = new Map();
+function stage(label, ...names) {
+  for (const name of names) STAGES.set(name, `正在${label}`);
+}
+stage('核对任务要求', '技能文件理解中', '读取技能说明');
+stage('回顾相关信息', '记忆搜索', '搜索记忆');
+stage('阅读相关材料', '读取文件', 'read_file');
+stage('整理交付文件', '写入文件', '写入交付文件', 'write_file', 'docx_writer');
+stage('查找课程资料', '课程检索', '知识库检索', 'list_resources', 'course_lookup');
+stage('阅读课程资料', 'read_resource');
+stage('整理训练需求', '需求设计', 'gen_requirement');
+stage('规划训练流程', 'planner', 'flow_graph');
+stage('整理分关剧本', 'director');
+stage('准备训练插图', 'gen_images', 'media_plan', 'creator_bridge');
+stage('制作资料卡', 'gen_cards');
+stage('添加训练资料', 'mount_resources', '挂载资料');
+stage('挑选角色形象', 'list_humans', 'list_avatars');
+stage('查找角色音色', 'list_voices');
+stage('配置训练角色', '成员配置', '数字人配置', 'create_human', 'avatar_sync');
+stage('设置评价标准', '设置评价标准', '设置评分标准');
+stage('核对训练配置', 'parse_config', 'validate_config');
+stage('生成训练配置', '生成配置', 'gen_config', 'config_generator');
+stage('创建训练任务', '新建训练', '创建训练', 'create_basic', 'create_pro');
+stage('写入训练阶段', '注入阶段', 'inject_basic', 'inject_pro');
+stage('保存训练结果', '保存训练', 'save_task');
+stage('发布训练任务', '发布训练', 'publish_basic', 'publish_pro', 'publish_task');
+
+const GENERIC_PROGRESS = '正在处理当前任务';
+// 仅识别直接调用的 Python 入口；不在参数、文档正文或命令输出中搜索脚本名。
+export function businessProgressForTool(name, detail = '') {
+  const key = String(name || '').trim().toLowerCase();
+  if (!/^(执行命令|运行脚本|工具调用|shell|bash|run_command)$/.test(key)) {
+    return STAGES.get(key.replace(/\.py$/, '')) || GENERIC_PROGRESS;
+  }
+  let command = typeof detail === 'string' ? detail.trim() : detail?.command;
+  if (typeof command !== 'string') return GENERIC_PROGRESS;
+  if (command.startsWith('{')) command = parseExtra(command)?.command;
+  if (typeof command !== 'string') return GENERIC_PROGRESS;
+  const match = command.trim().match(/^(?:cd\s+[^;&|\n]+&&\s*)?(?:\S*\/)?python(?:3(?:\.\d+)?)?\s+(?:-[Bu]+\s+)*(?:"([^"\n]+)"|'([^'\n]+)'|([^\s'";&|]+))(?=\s|$)/);
+  if (!match) return GENERIC_PROGRESS;
+  const file = (match[1] || match[2] || match[3]).split('/').at(-1);
+  if (!file.endsWith('.py')) return GENERIC_PROGRESS;
+  const script = file.slice(0, -3);
+  const args = command.trim().slice(match[0].length).trim();
+  const action = args.split(/\s+/, 1)[0];
+  if (/(?:^|\s)(?:--(?:dry[-_]run|preview|check|help|status|validate-only)|-h)(?:[=\s]|$)/i.test(args)) return GENERIC_PROGRESS;
+  if (script === 'planner' && action === 'check') return '正在核对训练方案';
+  if (script === 'director' && action === 'merge') return '正在合并各关剧本';
+  if (script === 'gen_requirement') {
+    if (['--query', '--ids', '--list'].includes(action)) return '正在匹配训练模板';
+    if (/\.json$/.test(action)) return '正在生成训练需求文档';
+  }
+  if (/^(publish|create|inject)_/.test(script) && (!args || /^(?:check|status|preview|help)$/.test(action))) return GENERIC_PROGRESS;
+  return STAGES.get(script) || GENERIC_PROGRESS;
+}
+
+export function currentBusinessProgress(msg) {
+  const last = msg.log.at(-1);
+  if (pendingForm(msg)?.status === 'pending') return '等待你的确认';
+  if (last?.t === 'tool') return last.progress;
+  if (last?.t === 'answer') return '正在整理专家回复';
+  if (last?.t === 'form') return '正在处理你的选择';
+  return '正在分析任务需求';
+}
+
 export function safeHttpUrl(value) {
   if (typeof value !== 'string') return '';
   try {
@@ -92,7 +158,8 @@ export function applyFrame(msg, frame, { receivedAt = Date.now(), live = true, r
       if (HIDDEN_TOOLS.has(name)) return { substantive: true };
       const toolId = String(data.data?.id || '');
       if (toolId && msg.log.some((i) => i.t === 'tool' && i.id === toolId)) return { substantive: true };
-      return push({ t: 'tool', id: toolId, name, parallel: data.isAdditional === true });
+      const detail = data.data?.input?.command || data.data?.content;
+      return push({ t: 'tool', id: toolId, name, progress: businessProgressForTool(name, detail), parallel: data.isAdditional === true });
     }
     case 'FUNCTION_EVENT': {
       const body = data.data?.functionName ? data.data : data;
@@ -159,7 +226,7 @@ export function buildBlocks(msg) {
   const blocks = [];
   const counts = {};
   const tail = trailingTools(msg.log);
-  const tailState = { streaming: 'running', recovering: 'running', stopped: 'stopped', disconnected: 'unknown' }[msg.status] || 'done';
+  const tailState = { streaming: 'running', recovering: 'unknown', stopped: 'stopped', disconnected: 'unknown', error: 'unknown' }[msg.status] || 'done';
   let group = {};
   let previousAgent = '';
 
@@ -185,7 +252,7 @@ export function buildBlocks(msg) {
       else group.reason.text += `\n${item.text}`;
     } else if (item.t === 'tool') {
       group.tools ||= add(item, 'tools', { items: [] });
-      group.tools.items.push({ id: item.id, name: item.name, state: tail.has(item) ? tailState : 'done' });
+      group.tools.items.push({ id: item.id, name: item.name, label: item.progress, state: tail.has(item) ? tailState : 'done' });
     } else {
       group = {};
       if (item.t === 'answer') add(item, 'answer', { text: item.text });
